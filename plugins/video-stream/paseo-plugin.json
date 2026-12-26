@@ -1,0 +1,9 @@
+{
+  "id": "video-stream",
+  "name": "Video Stream",
+  "description": "Progressive chunked video player for Paseo file tabs across desktop, browser, and mobile.",
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.21.1"
+  }
+}
