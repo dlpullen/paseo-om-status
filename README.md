@@ -6,7 +6,7 @@ Personal monorepo of Paseo plugins. Each plugin lives in its own subdirectory un
 
 | Directory | Plugin ID | Description |
 | --- | --- | --- |
-| `plugins/om-status` | `paseo-om-status` | Read Pi Observational Memory status from the Paseo composer without sending a message. |
+| [`plugins/om-status`](plugins/om-status/README.md) | `paseo-om-status` | Check Pi Observational Memory status and browse observations and reflections without sending a message. |
 | `plugins/video-stream` | `video-stream` | Progressive chunked video player for Paseo file tabs across desktop, browser, and mobile (supports >100 MB videos without hitting WebSocket frame limits). |
 
 ## Installing a plugin from this repo

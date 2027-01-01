@@ -1,8 +1,12 @@
-import type { PluginServerContext } from "@getpaseo/plugin/server";
+import type {
+  PluginHandlerContext,
+  PluginServerContext,
+} from "@getpaseo/plugin/server";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readAgentStatus } from "./server/bridge.ts";
+import { readAgentMemory, readAgentStatus } from "./server/bridge.ts";
+import { readMemory } from "./shared/memory.ts";
 import { readStatus } from "./shared/status.ts";
 import { BRIDGE_DIRECTORY, BRIDGE_SOCKET } from "./shared/wire.ts";
 
@@ -54,15 +58,19 @@ export default function contribute(server: PluginServerContext) {
     remove(agent.id);
   });
 
-  server.handle(readStatus, (target, { paseo }) =>
-    readAgentStatus(target, {
-      snapshot: async (agentId) =>
-        (await paseo.agents.ref(agentId).refresh())?.agent ?? null,
-      socketPath: (agentId) => {
-        const directory = launches.get(agentId);
-        return directory && join(directory, BRIDGE_SOCKET);
-      },
-    }),
+  const dependencies = ({ paseo }: PluginHandlerContext) => ({
+    snapshot: async (agentId: string) =>
+      (await paseo.agents.ref(agentId).refresh())?.agent ?? null,
+    socketPath: (agentId: string) => {
+      const directory = launches.get(agentId);
+      return directory && join(directory, BRIDGE_SOCKET);
+    },
+  });
+  server.handle(readStatus, (target, context) =>
+    readAgentStatus(target, dependencies(context)),
+  );
+  server.handle(readMemory, (target, context) =>
+    readAgentMemory(target, dependencies(context)),
   );
 
   return () => {

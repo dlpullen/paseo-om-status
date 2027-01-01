@@ -68,6 +68,20 @@ try {
       "unavailable",
     );
     assert.equal((await invoke(b, b.runtimeInfo.sessionId)).kind, "ready");
+    const browse = (agent) =>
+      dc.invokePluginRpc(pluginId, "om.memory", {
+        agentId: agent.id,
+        workspaceId: agent.workspaceId,
+        sessionId: status.sessionId,
+        revision: status.revision,
+        collection: "observations",
+        scope: "active",
+        page: 0,
+      });
+    assert.equal((await browse(b)).kind, "unavailable");
+    const page = await browse(a);
+    assert.equal(page.kind, "ready");
+    assert.equal(page.items[0].content, "Keep the blue theme");
   }
   const refreshed = await invoke(a, a.runtimeInfo.sessionId);
   assert.deepEqual(refreshed, status);
@@ -94,7 +108,10 @@ try {
         { width: 1400, height: 900 },
         { width: 390, height: 740 },
       ]) {
-        const page = await browser.newPage({ viewport });
+        const page = await browser.newPage({
+          viewport,
+          colorScheme: viewport.width < 600 ? "dark" : "light",
+        });
         const target = `http://127.0.0.1:${port}/h/${dc.getLastServerInfoMessage().serverId}/agent/${a.id}`;
         try {
           await page.goto(`http://127.0.0.1:${port}/`);
@@ -127,9 +144,92 @@ try {
           await page
             .getByText("Reflection pool", { exact: true })
             .waitFor({ timeout: 5_000 });
+          const press = (name) =>
+            page
+              .getByRole("button", { name, exact: true })
+              .click({ timeout: 5000 });
+          const see = (text) =>
+            page
+              .getByText(text, { exact: true })
+              .filter({ visible: true })
+              .waitFor({ timeout: 5000 });
+          await press("Browse observations");
+          await see("Keep the blue theme");
+          assert.equal(
+            await page
+              .getByText("High · 2026-11-25 13:00 · ~8 tokens", { exact: true })
+              .count(),
+            3,
+          );
+          assert.equal(await page.getByText("000000000006").count(), 0);
+          if (process.env.PASEO_OM_SCREENSHOTS) {
+            // Wait for the compact bottom sheet to finish opening.
+            await page.waitForTimeout(500);
+            await page.screenshot({
+              path: `${process.env.PASEO_OM_SCREENSHOTS}/observations-${viewport.width}.png`,
+            });
+          }
+          await page
+            .getByText(/^The user prefers a dark blue/)
+            .click({ timeout: 5000 });
+          await see("Observation");
+          await see("High · 2026-11-25 13:00 · ~38 tokens");
+          await page
+            .getByText(/when the app reopens\.$/)
+            .filter({ visible: true })
+            .waitFor({ timeout: 5000 });
+          if (process.env.PASEO_OM_SCREENSHOTS) {
+            await page.waitForTimeout(500);
+            await page.screenshot({
+              path: `${process.env.PASEO_OM_SCREENSHOTS}/observation-detail-${viewport.width}.png`,
+            });
+          }
+          await press("Back to observations");
+          await page
+            .getByText(/^Reading preferences:/)
+            .click({ timeout: 5000 });
+          await press("Read more");
+          await page
+            .getByText(/📖.*End of observation\.$/)
+            .waitFor({ timeout: 5000 });
+          assert.equal(await page.getByText("not part of memory").count(), 0);
+          await press("Back to observations");
+          await page
+            .getByText("Note 1", { exact: true })
+            .click({ trial: true, timeout: 5000 });
+          await press("Older");
+          await see("Note 0");
+          await press("Read observation: Note 0");
+          await see("Observation");
+          await press("Back to observations");
+          await see("6–6 of 6");
+          await press("Newer");
+          await see("Keep the blue theme");
+          await press("Recorded");
+          await see("Note 5");
+          await press("Read observation: Note 5");
+          await see("Dropped · High · 2026-11-25 13:00 · ~8 tokens");
+          await press("Back to observations");
+          await see("Note 5");
+          await press("Visible");
+          await see("No visible observations.");
+          await press("Back to status");
+          await press("Browse reflections");
+          await see("Color preferences matter");
+          await press("Read reflection: Color preferences matter");
+          await see("Reflection");
+          await see("1 supporting observation · ~6 tokens");
+          await press("Back to reflections");
+          assert.equal(await page.getByText("aaaaaaaaaaaa").count(), 0);
+          await press("Back to status");
+          await see("Next compaction");
           assert.deepEqual((await timeline()).entries, before.entries);
+          assert.deepEqual(
+            (await first.refresh()).agent.activeTurn,
+            a.activeTurn,
+          );
           console.log(
-            `Paseo web ${viewport.width}px: status opened and refreshed; timeline unchanged.`,
+            `Paseo web ${viewport.width}px: status refreshed and memory browsed; timeline unchanged.`,
           );
         } catch (error) {
           console.error(

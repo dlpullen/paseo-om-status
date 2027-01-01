@@ -10,13 +10,36 @@ import {
   BRIDGE_SOCKET,
   BRIDGE_TIMEOUT_MS,
   MAX_BRIDGE_BYTES,
+  MAX_MEMORY_BYTES,
   REVISION_HEADER,
   SESSION_HEADER,
 } from "../shared/wire.ts";
 import { parseStatus } from "./status-text.ts";
+import { memoryPage } from "./memory.ts";
 
 type Command = Parameters<ExtensionAPI["registerCommand"]>[1];
 type Binding = { ctx: ExtensionContext; revision: string };
+
+async function readMetrics(status: Command["handler"], ctx: ExtensionContext) {
+  let text: string | undefined;
+  // Only the reads needed by OM 3.1.4. No native UI, prompt or mutation.
+  await Reflect.apply(status, undefined, [
+    "",
+    {
+      cwd: ctx.cwd,
+      model: ctx.model,
+      sessionManager: { getBranch: () => ctx.sessionManager.getBranch() },
+      ui: {
+        notify: (message: string) => {
+          text = message;
+        },
+      },
+    },
+  ]);
+  const metrics =
+    text && text.length <= MAX_BRIDGE_BYTES ? parseStatus(text) : null;
+  return metrics && { metrics };
+}
 
 export default async function contribute(pi: ExtensionAPI): Promise<void> {
   const directory = process.env[BRIDGE_DIRECTORY];
@@ -47,17 +70,24 @@ export default async function contribute(pi: ExtensionAPI): Promise<void> {
   let binding: Binding | null = null;
   const bridge = createServer(async (request, response) => {
     const active = binding;
+    const path = request.url ?? "";
+    const browsing = path.startsWith("/memory/");
     if (
       !active ||
-      request.url !== "/status" ||
-      (request.method !== "GET" && request.method !== "HEAD")
+      (browsing
+        ? request.method !== "GET"
+        : path !== "/status" ||
+          (request.method !== "GET" && request.method !== "HEAD"))
     ) {
       response.writeHead(404).end();
       return;
     }
     try {
       const sessionId = active.ctx.sessionManager.getSessionId();
-      if (request.headers[SESSION_HEADER] !== sessionId) {
+      if (
+        request.headers[SESSION_HEADER] !== sessionId ||
+        (browsing && request.headers[REVISION_HEADER] !== active.revision)
+      ) {
         response.writeHead(409).end();
         return;
       }
@@ -76,26 +106,9 @@ export default async function contribute(pi: ExtensionAPI): Promise<void> {
         return;
       }
 
-      let text: string | undefined;
-      // Audited against 3.1.4's handler. Provide only the four reads it needs (including
-      // the captured notification). No native UI, prompt, mutation, or command context.
-      await Reflect.apply(status, undefined, [
-        "",
-        {
-          cwd: active.ctx.cwd,
-          model: active.ctx.model,
-          sessionManager: {
-            getBranch: () => active.ctx.sessionManager.getBranch(),
-          },
-          ui: {
-            notify: (message: string) => {
-              text = message;
-            },
-          },
-        },
-      ]);
-      const metrics =
-        text && text.length <= MAX_BRIDGE_BYTES ? parseStatus(text) : null;
+      const sample = browsing
+        ? await memoryPage(path, active.ctx.sessionManager.getBranch())
+        : await readMetrics(status, active.ctx);
       if (
         binding !== active ||
         active.ctx.sessionManager.getSessionId() !== sessionId
@@ -103,13 +116,15 @@ export default async function contribute(pi: ExtensionAPI): Promise<void> {
         response.writeHead(409).end();
         return;
       }
-      if (!metrics) {
-        // OM can keep working even if a newer release changes the report format.
+      if (!sample) {
         response.writeHead(503).end();
         return;
       }
-      const body = JSON.stringify({ ...identity, metrics });
-      if (Buffer.byteLength(body) > MAX_BRIDGE_BYTES) {
+      const body = JSON.stringify({ ...identity, ...sample });
+      if (
+        Buffer.byteLength(body) >
+        (browsing ? MAX_MEMORY_BYTES : MAX_BRIDGE_BYTES)
+      ) {
         response.writeHead(503).end();
         return;
       }

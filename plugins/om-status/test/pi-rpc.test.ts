@@ -35,6 +35,8 @@ test(
         "--no-extensions",
         "-e",
         resolve("pi/index.ts"),
+        "-e",
+        resolve("test/seed-memory.ts"),
       ],
       {
         cwd,
@@ -122,6 +124,65 @@ test(
           reply.revision,
         );
       }
+      const revision = (await readBridge(socket, original, "HEAD")).revision!;
+      const browse = async (path: string) =>
+        JSON.parse(
+          (await readBridge(socket, original, "GET", path, revision)).body,
+        );
+      const active = await browse("/memory/observations/active/0");
+      assert.equal(active.total, 6);
+      assert.equal(active.items.length, 5);
+      assert.equal(active.items[0].content, "Keep the blue theme");
+      assert.equal(active.items[0].relevance, "high");
+      const long = active.items[3];
+      assert.equal(long.clipped, true);
+      assert.equal(long.content.length, 1799);
+      const detail = `/memory/observations/active/${long.id}`;
+      const next = await browse(`${detail}/1799`);
+      assert.equal(next.items.length, 1);
+      assert.equal(next.items[0].id, long.id);
+      assert.equal(next.items[0].clipped, true);
+      const last = await browse(`${detail}/3599`);
+      assert.equal(last.items[0].clipped, false);
+      assert.equal(
+        next.items[0].content + last.items[0].content,
+        "📖" + "Keep margins wide. ".repeat(100) + "End of observation.",
+      );
+      await assert.rejects(browse(`${detail}/1800`)); // inside the emoji
+      await assert.rejects(browse(`${detail}/99999`));
+      await assert.rejects(
+        browse("/memory/observations/active/000000000005/0"),
+      );
+      await assert.rejects(browse(`/memory/observations/visible/${long.id}/0`));
+      assert.doesNotMatch(
+        JSON.stringify(active),
+        /sourceEntryIds|not part of memory/,
+      );
+      assert.equal(
+        (await browse("/memory/observations/active/1")).items[0].content,
+        "Note 0",
+      );
+      const recorded = await browse("/memory/observations/recorded/0");
+      assert.equal(recorded.total, 7);
+      assert.equal(recorded.items[1].dropped, true);
+      assert.deepEqual(
+        (await browse("/memory/observations/visible/0")).items,
+        [],
+      );
+      const reflections = await browse("/memory/reflections/recorded/0");
+      assert.equal(reflections.total, 1);
+      assert.equal(reflections.items[0].content, "Color preferences matter");
+      assert.equal(reflections.items[0].supportCount, 1);
+      await assert.rejects(browse("/memory/reflections/active/0"));
+      await assert.rejects(
+        readBridge(
+          socket,
+          original,
+          "GET",
+          "/memory/observations/active/0",
+          "wrong",
+        ),
+      );
       assert.equal(await session(), original);
       assert.deepEqual(
         messages.slice(before).map(({ type, command }) => [type, command]),

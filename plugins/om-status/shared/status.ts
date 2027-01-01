@@ -50,12 +50,13 @@ export const resultSchema = z.discriminatedUnion("kind", [
 export type OmMetrics = z.infer<typeof metricsSchema>;
 export type OmResult = z.infer<typeof resultSchema>;
 
+export const targetSchema = z.object({
+  agentId: z.uuid(),
+  workspaceId: z.string().min(1).max(128),
+  sessionId: identitySchema.shape.sessionId,
+});
 export const readStatus = defineRpc({
   name: "om.status",
-  input: z.object({
-    agentId: z.uuid(),
-    workspaceId: z.string().min(1).max(128),
-    sessionId: identitySchema.shape.sessionId,
-  }),
+  input: targetSchema,
   output: resultSchema,
 });

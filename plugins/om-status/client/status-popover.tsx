@@ -1,9 +1,16 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import type { PluginButtonContentProps } from "@getpaseo/plugin/client";
-import { useEffect, useSyncExternalStore, type ReactNode } from "react";
+import {
+  useEffect,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import type { OmMetrics } from "../shared/status.ts";
-import type { StatusState } from "./status-state.ts";
+import type { Status, StatusState } from "./status-state.ts";
+import type { MemoryRequest } from "../shared/memory.ts";
+import { MemoryBrowser } from "./memory-browser";
 
 type Colors = PluginTheme["colors"];
 type Progress = OmMetrics["compaction"];
@@ -58,13 +65,61 @@ function Row({
 }
 
 export function StatusPopover({
-  theme,
-  layout,
   model,
+  ...props
 }: PluginButtonContentProps & { model: StatusState }) {
   const status = useSyncExternalStore(model.subscribe, model.get, model.get);
-  const colors = theme.colors;
   useEffect(() => model.activate(), [model]);
+  if (props.context !== "agent") return null;
+  return (
+    <View style={[styles.body, !props.layout.compact && styles.wide]}>
+      <StatusContent
+        key={
+          status.kind === "ready"
+            ? `${status.sessionId}:${status.revision}`
+            : status.kind
+        }
+        colors={props.theme.colors}
+        agentId={props.agentId}
+        workspaceId={props.workspaceId}
+        status={status}
+        model={model}
+      />
+    </View>
+  );
+}
+
+function StatusContent({
+  colors,
+  agentId,
+  workspaceId,
+  status,
+  model,
+}: {
+  colors: Colors;
+  agentId: string;
+  workspaceId: string;
+  status: Status;
+  model: StatusState;
+}) {
+  const [collection, browse] = useState<MemoryRequest["collection"] | null>(
+    null,
+  );
+  if (collection && status.kind === "ready") {
+    return (
+      <MemoryBrowser
+        colors={colors}
+        target={{
+          agentId,
+          workspaceId,
+          sessionId: status.sessionId,
+          revision: status.revision,
+          collection,
+        }}
+        onBack={() => browse(null)}
+      />
+    );
+  }
   const statusText =
     status.kind === "loading"
       ? "Reading the current Pi session…"
@@ -75,7 +130,7 @@ export function StatusPopover({
           : "No live OM status is available for this Pi session. Check the companion setup and refresh.";
 
   return (
-    <View style={[styles.body, !layout.compact && styles.wide]}>
+    <>
       <View style={styles.header}>
         <Text style={[styles.title, { color: colors.foreground }]}>
           Observational memory
@@ -104,7 +159,7 @@ export function StatusPopover({
         </Pressable>
       </View>
       {status.kind === "ready" ? (
-        <Metrics metrics={status.metrics} colors={colors} />
+        <Metrics metrics={status.metrics} colors={colors} browse={browse} />
       ) : (
         <Divider colors={colors}>
           <Text
@@ -115,11 +170,19 @@ export function StatusPopover({
           </Text>
         </Divider>
       )}
-    </View>
+    </>
   );
 }
 
-function Metrics({ metrics, colors }: { metrics: OmMetrics; colors: Colors }) {
+function Metrics({
+  metrics,
+  colors,
+  browse,
+}: {
+  metrics: OmMetrics;
+  colors: Colors;
+  browse: (collection: MemoryRequest["collection"]) => void;
+}) {
   const { compaction, observations, reflections } = metrics;
   return (
     <>
@@ -156,20 +219,41 @@ function Metrics({ metrics, colors }: { metrics: OmMetrics; colors: Colors }) {
         />
       </Divider>
       <Divider colors={colors}>
-        <Row
-          colors={colors}
-          title="Observations"
-          value={`${observations.recorded} recorded · ${observations.active} active`}
-          important
-        />
-        <Text style={[styles.small, { color: colors.foregroundMuted }]}>
-          {`${observations.dropped} dropped · ${observations.visible} visible${drift(observations.added, observations.removed)}`}
-        </Text>
-        <Row
-          colors={colors}
-          title="Reflections"
-          value={`${reflections.recorded} recorded · ${reflections.visible} visible${drift(reflections.added)}`}
-        />
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Browse observations"
+          onPress={() => browse("observations")}
+          style={({ pressed }) => [
+            styles.link,
+            pressed && { backgroundColor: colors.surface2 },
+          ]}
+        >
+          <Row
+            colors={colors}
+            title="Observations ›"
+            value={`${observations.recorded} recorded · ${observations.active} active`}
+            important
+          />
+          <Text style={[styles.small, { color: colors.foregroundMuted }]}>
+            {`${observations.dropped} dropped · ${observations.visible} visible${drift(observations.added, observations.removed)}`}
+          </Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Browse reflections"
+          onPress={() => browse("reflections")}
+          style={({ pressed }) => [
+            styles.link,
+            pressed && { backgroundColor: colors.surface2 },
+          ]}
+        >
+          <Row
+            colors={colors}
+            title="Reflections ›"
+            value={`${reflections.recorded} recorded · ${reflections.visible} visible${drift(reflections.added)}`}
+            important
+          />
+        </Pressable>
       </Divider>
       <Divider colors={colors}>
         <Row
@@ -243,6 +327,7 @@ const styles = StyleSheet.create({
     flexWrap: "wrap",
     columnGap: 8,
   },
+  link: { gap: 4, minHeight: 30, justifyContent: "center", borderRadius: 4 },
   label: { fontSize: 12, flexShrink: 1 },
   value: {
     fontSize: 12,
