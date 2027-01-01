@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { createStatusState, statusLabel } from "../client/status-state.ts";
 import { parseStatus } from "../pi/status-text.ts";
-import { readAgentStatus } from "../server/bridge.ts";
+import { readAgentMemory, readAgentStatus } from "../server/bridge.ts";
 import type { OmResult } from "../shared/status.ts";
 import { fixtureMetrics, fixtureText } from "./fixture.ts";
 
@@ -94,6 +94,80 @@ test("the daemon rejects agent, Pi session, socket generation and bridge revisio
   );
   current = { ...active, provider: "codex" };
   assert.equal((await readAgentStatus(target, deps)).kind, "inapplicable");
+});
+
+test("browsing requires the same live session and revision as the status that opened it", async () => {
+  const target = {
+    agentId: randomUUID(),
+    workspaceId: "work",
+    sessionId: "a",
+    revision: randomUUID(),
+    collection: "observations" as const,
+    scope: "active" as const,
+    page: 0,
+  };
+  const agent = {
+    id: target.agentId,
+    workspaceId: target.workspaceId,
+    provider: "pi",
+    runtimeInfo: { sessionId: target.sessionId },
+  };
+  const sample = {
+    version: 1,
+    sessionId: "a",
+    revision: target.revision,
+    total: 0,
+    items: [],
+  };
+  const deps = {
+    snapshot: async () => agent,
+    socketPath: () => "/test.sock",
+    read: async () => ({
+      body: JSON.stringify(sample),
+      revision: sample.revision,
+    }),
+  };
+  assert.deepEqual(await readAgentMemory(target, deps), {
+    kind: "ready",
+    ...sample,
+  });
+  assert.deepEqual(
+    await readAgentMemory({ ...target, revision: randomUUID() }, deps),
+    { kind: "unavailable" },
+  );
+  const detail = { id: "000000000002", offset: 1799 };
+  const other = {
+    id: "000000000003",
+    content: "Different entry",
+    clipped: false,
+    tokenCount: 4,
+    timestamp: "2026-11-25 13:00",
+    relevance: "high",
+    dropped: false,
+  };
+  assert.deepEqual(
+    await readAgentMemory(
+      { ...target, detail },
+      {
+        ...deps,
+        read: async () => ({
+          revision: target.revision,
+          body: JSON.stringify({ ...sample, total: 1, items: [other] }),
+        }),
+      },
+    ),
+    {
+      kind: "unavailable",
+    },
+  );
+  let reads = 0;
+  assert.deepEqual(
+    await readAgentMemory(target, {
+      ...deps,
+      snapshot: async () => (++reads === 1 ? agent : null),
+    }),
+    { kind: "unavailable" },
+  );
 });
 
 test("pending requests from a different Pi session and older refreshes cannot replace the current label", async () => {

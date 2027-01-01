@@ -16,13 +16,16 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 mkdir -p "$base/paseo" "$base/pi" "$base/work"
-if [[ -n ${PASEO_OM_TEST_PI:-} ]]; then
-  printf '#!/bin/sh\nexec "%s" --no-extensions -e "%s/pi/index.ts" "$@"\n' \
-    "$PASEO_OM_TEST_PI" "$root" > "$base/pi-test"
-else
-  printf '#!/bin/sh\nexec "%s" "%s/node_modules/.bin/pi" --no-extensions -e "%s/pi/index.ts" "$@"\n' \
-    "$(command -v node)" "$root" "$root" > "$base/pi-test"
+pi=("${PASEO_OM_TEST_PI:-$root/node_modules/.bin/pi}" --no-extensions -e "$root/pi/index.ts")
+# Keep the manual sandbox blank; only seed the automated smoke run.
+if [[ ${1:-} != --try ]]; then
+  pi+=(-e "$root/test/seed-memory.ts")
 fi
+{
+  printf '#!/bin/bash\nexec'
+  printf ' %q' "${pi[@]}"
+  printf ' "$@"\n'
+} > "$base/pi-test"
 chmod +x "$base/pi-test"
 printf '{"version":1,"pluginsEnabled":true,"features":{"webUi":{"enabled":true}},"daemon":{"listen":"127.0.0.1:%s","relay":{"enabled":false}}}\n' \
   "$port" > "$base/paseo/config.json"

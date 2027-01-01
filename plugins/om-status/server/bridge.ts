@@ -1,7 +1,10 @@
 import { request } from "node:http";
+import type { z } from "zod";
+import { memorySample, type MemoryRequest } from "../shared/memory.ts";
 import {
   BRIDGE_TIMEOUT_MS,
   MAX_BRIDGE_BYTES,
+  MAX_MEMORY_BYTES,
   REVISION_HEADER,
   SESSION_HEADER,
 } from "../shared/wire.ts";
@@ -29,6 +32,40 @@ export async function readAgentStatus(
   target: Target,
   deps: Dependencies,
 ): Promise<OmResult> {
+  const result = await readVerified(target, deps, bridgeReplySchema);
+  if (result.kind !== "ready") return result;
+  return "inapplicable" in result.sample
+    ? { kind: "inapplicable" }
+    : { kind: "ready", ...result.sample };
+}
+
+export async function readAgentMemory(
+  target: MemoryRequest,
+  deps: Dependencies,
+) {
+  const { collection, scope, page, revision, detail } = target;
+  const selector = detail ? `${detail.id}/${detail.offset}` : page;
+  const result = await readVerified(
+    target,
+    deps,
+    memorySample,
+    `/memory/${collection}/${scope}/${selector}`,
+    revision,
+  );
+  if (result.kind !== "ready") return result;
+  const { items } = result.sample;
+  if (detail && (items.length !== 1 || items[0].id !== detail.id))
+    return { kind: "unavailable" as const };
+  return { kind: "ready" as const, ...result.sample };
+}
+
+async function readVerified<T extends { sessionId: string; revision: string }>(
+  target: Target,
+  deps: Dependencies,
+  schema: z.ZodType<T>,
+  path = "/status",
+  expectedRevision?: string,
+) {
   const unavailable = { kind: "unavailable" } as const;
   const applicable = (agent: AgentIdentity | null) =>
     agent &&
@@ -39,14 +76,24 @@ export async function readAgentStatus(
   const read = deps.read ?? readBridge;
   try {
     const agent = await deps.snapshot(target.agentId);
-    if (!applicable(agent)) return { kind: "inapplicable" };
+    if (!applicable(agent)) return { kind: "inapplicable" } as const;
     const socket = deps.socketPath(target.agentId);
     if (!socket || agent?.runtimeInfo?.sessionId !== target.sessionId)
       return unavailable;
 
-    const reply = await read(socket, target.sessionId, "GET");
-    const sample = bridgeReplySchema.safeParse(JSON.parse(reply.body));
-    if (!sample.success || sample.data.sessionId !== target.sessionId)
+    const reply = await read(
+      socket,
+      target.sessionId,
+      "GET",
+      path,
+      expectedRevision,
+    );
+    const sample = schema.safeParse(JSON.parse(reply.body));
+    if (
+      !sample.success ||
+      sample.data.sessionId !== target.sessionId ||
+      (expectedRevision && sample.data.revision !== expectedRevision)
+    )
       return unavailable;
 
     const current = await deps.snapshot(target.agentId);
@@ -61,9 +108,7 @@ export async function readAgentStatus(
       deps.socketPath(target.agentId) !== socket
     )
       return unavailable;
-    return "inapplicable" in sample.data
-      ? { kind: "inapplicable" }
-      : { kind: "ready", ...sample.data };
+    return { kind: "ready", sample: sample.data } as const;
   } catch {
     return unavailable;
   }
@@ -73,15 +118,20 @@ export function readBridge(
   socketPath: string,
   sessionId: string,
   method: "GET" | "HEAD",
+  path = "/status",
+  expectedRevision?: string,
 ) {
   return new Promise<{ body: string; revision: string | undefined }>(
     (resolve, reject) => {
       const req = request({
         socketPath,
-        path: "/status",
+        path,
         method,
         agent: false,
-        headers: { [SESSION_HEADER]: sessionId },
+        headers: {
+          [SESSION_HEADER]: sessionId,
+          ...(expectedRevision && { [REVISION_HEADER]: expectedRevision }),
+        },
       });
       const timer = setTimeout(
         () => req.destroy(new Error("OM bridge timed out")),
@@ -100,7 +150,9 @@ export function readBridge(
         res.on("error", reject);
         res.on("data", (chunk: Buffer) => {
           length += chunk.length;
-          if (length > MAX_BRIDGE_BYTES) {
+          if (
+            length > (path === "/status" ? MAX_BRIDGE_BYTES : MAX_MEMORY_BYTES)
+          ) {
             res.destroy(new Error("OM bridge response too large"));
             return;
           }
